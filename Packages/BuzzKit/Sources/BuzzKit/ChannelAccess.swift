@@ -210,7 +210,7 @@ public extension BuzzEventStore {
             // An unexpectedly empty directory cannot disprove existing membership.
             // Keep the previous verdict as well as the cached data so a later retry
             // still asks the relay about those channels.
-            if writable.isEmpty {
+            if writable.isEmpty && !states.values.contains(where: { $0 == .active || $0 == .hidden }) {
                 let previousCount = try Int.fetchOne(db, sql: """
                     SELECT COUNT(*) FROM channel_access
                     WHERE identity_pubkey = ? AND state IN ('active', 'hidden')
