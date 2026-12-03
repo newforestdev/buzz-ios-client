@@ -2,6 +2,15 @@ import Foundation
 import GRDB
 import NostrCore
 
+/// This relay's scheduled workflow requests are transport messages, not chat for readers.
+enum RelayScheduleMessages {
+    static let author = "976c43ce1f3624372eef6a0d28187dedbc0a45b64c2826cdd47bc45533698073"
+
+    static func visible(author: String, kind: String) -> String {
+        "(\(kind) != 9 OR \(author) != '\(self.author)')"
+    }
+}
+
 /// The pieces every timeline read is built from: the row shape as a column list, the
 /// two branches it is unioned from, and the mapping back into ``TimelineRow``.
 ///
@@ -90,6 +99,7 @@ extension BuzzEventStore {
         LEFT JOIN thread_summary tsum ON tsum.root_id = e.id
         LEFT JOIN thread_fetch tfetch ON tfetch.root_id = e.id
         WHERE \(predicate)
+          AND \(RelayScheduleMessages.visible(author: "e.pubkey", kind: "e.kind"))
         """
     }
 

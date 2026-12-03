@@ -200,13 +200,6 @@ extension BuzzEventStore {
     """
 
     static func messageSearchCandidateScope(channelScoped: Bool) -> String {
-        if !channelScoped {
-            return """
-             WHERE message_search MATCH :match
-               AND :channelID IS NULL
-            """
-        }
-
         return """
           JOIN event candidate_source ON candidate_source.rowid = message_search.rowid
           LEFT JOIN edit candidate_source_edit
@@ -218,7 +211,8 @@ extension BuzzEventStore {
                END
            AND candidate_target.kind = :messageKind
          WHERE message_search MATCH :match
-           AND candidate_target.h = :channelID
+           AND \(RelayScheduleMessages.visible(author: "candidate_target.pubkey", kind: "candidate_target.kind"))
+           AND \(channelScoped ? "candidate_target.h = :channelID" : ":channelID IS NULL")
         """
     }
 

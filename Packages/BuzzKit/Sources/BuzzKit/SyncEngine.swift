@@ -476,6 +476,7 @@ public actor SyncEngine {
                 contentFilter(),
                 profileFilter(),
                 agentDirectoryFilter(),
+                communityMembersFilter(),
                 membershipFilter(selfPubkeyHex: pubkey),
                 readStateFilter(selfPubkeyHex: pubkey),
                 channelMutesFilter(selfPubkeyHex: pubkey),

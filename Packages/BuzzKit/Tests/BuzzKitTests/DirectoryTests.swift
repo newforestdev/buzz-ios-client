@@ -7,6 +7,39 @@ import Testing
 /// query-per-row.
 @Suite("Directory snapshot read API", .timeLimit(.minutes(1)))
 struct DirectoryTests {
+    @Test("picker follows relay membership additions and removals without losing historical names")
+    func pickerFollowsRelayMembers() async throws {
+        let database = TempDatabase()
+        defer { database.remove() }
+        let store = try database.open()
+        let relay = try Fixture()
+        let me = try Fixture()
+        let old = try Fixture()
+        let newcomer = try Fixture()
+        let delegated = try Fixture()
+        let impostor = try Fixture()
+        try await store.ingest(batch: [
+            relay.event(.groupMetadata, "", tags: [["d", "room"]], at: 1),
+            relay.event(.groupMembers, "", tags: [["d", "room"], ["p", me.pubkey], ["p", old.pubkey], ["p", delegated.pubkey]], at: 2),
+            old.event(.agentProfile, #"{"display_name":"Bumble"}"#, at: 3),
+            delegated.event(.metadata, #"{"display_name":"Agent"}"#, tags: [try me.authTag(authorizing: delegated.pubkey)], at: 3),
+            newcomer.event(.metadata, #"{"display_name":"New person"}"#, at: 3),
+            relay.event(.membershipList, "", tags: [["member", me.pubkey], ["member", old.pubkey]], at: 4),
+            impostor.event(.membershipList, "", tags: [["member", impostor.pubkey]], at: 100),
+        ], phase: .backfill)
+        try await store.markChannelAccess(identity: me.pubkey, channel: "room", state: .active)
+        let first = try store.directorySnapshot(selfPubkey: me.pubkey)
+        #expect(first.pickerPubkeys == [me.pubkey, old.pubkey, delegated.pubkey])
+
+        try await store.ingest(batch: [
+            relay.event(.membershipList, "", tags: [["member", me.pubkey], ["member", newcomer.pubkey]], at: 5)
+        ], phase: .live)
+        let updated = try store.directorySnapshot(selfPubkey: me.pubkey)
+        #expect(updated.pickerPubkeys == [me.pubkey, newcomer.pubkey, delegated.pubkey])
+        #expect(updated.entity(old.pubkey)?.agentName == "Bumble")
+        #expect(updated.entity(newcomer.pubkey)?.profileName == "New person")
+    }
+
     @Test("carries raw profile fields, agent flags, and rosters")
     func snapshotShape() async throws {
         let database = TempDatabase()

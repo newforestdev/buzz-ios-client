@@ -251,6 +251,7 @@ enum ActivityFeedRead {
           AND names_me.name = 'p'
           AND names_me.value = :selfPubkey COLLATE NOCASE
     WHERE e.kind IN (\(kindList))
+      AND \(RelayScheduleMessages.visible(author: "e.pubkey", kind: "e.kind"))
       -- Bounds what the ORDER BY has to sort. See ``window``.
       AND e.created_at >= \(floor)
       -- Your own messages are not news to you. Binary `=`, so the `event_author` index

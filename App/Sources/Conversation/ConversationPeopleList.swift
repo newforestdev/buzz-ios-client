@@ -103,8 +103,11 @@ struct ConversationPeopleList: View {
     var onSelect: ((String) -> Void)?
     /// Offered only for an admin's channel roster; thread participants remain read-only.
     var onAddPeople: (() -> Void)?
+    var canRemovePerson: ((String) -> Bool)?
+    var onRemovePerson: ((String) -> Void)?
 
     @Environment(\.entityNames) private var names
+    @State private var personToRemove: ConversationPerson?
 
     var body: some View {
         List {
@@ -119,6 +122,18 @@ struct ConversationPeopleList: View {
                 } else {
                     ForEach(people) { person in
                         row(for: person)
+                            .swipeActions {
+                                if canRemovePerson?(person.pubkey) == true, onRemovePerson != nil {
+                                    Button("Remove", role: .destructive) { personToRemove = person }
+                                }
+                            }
+                            .contextMenu {
+                                if canRemovePerson?(person.pubkey) == true, onRemovePerson != nil {
+                                    Button("Remove from Channel", systemImage: "person.badge.minus", role: .destructive) {
+                                        personToRemove = person
+                                    }
+                                }
+                            }
                     }
                 }
             } header: {
@@ -133,6 +148,18 @@ struct ConversationPeopleList: View {
                     Button("Add People", systemImage: "person.badge.plus", action: onAddPeople)
                 }
             }
+        }
+        .confirmationDialog(
+            "Remove \(personToRemove.map { names.name(for: $0.pubkey) } ?? "this person") from the channel?",
+            isPresented: Binding(
+                get: { personToRemove != nil },
+                set: { if !$0 { personToRemove = nil } }
+            ),
+            titleVisibility: .visible,
+            presenting: personToRemove
+        ) { person in
+            Button("Remove", role: .destructive) { onRemovePerson?(person.pubkey) }
+            Button("Cancel", role: .cancel) {}
         }
     }
 

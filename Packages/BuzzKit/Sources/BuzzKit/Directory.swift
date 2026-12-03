@@ -73,13 +73,17 @@ public struct DirectorySnapshot: Sendable, Hashable {
     public let entities: [String: DirectoryEntity]
     /// Each channel's member keys, lowercased — the roster shape a DM test needs.
     public let memberPubkeysByChannel: [String: Set<String>]
+    /// Current people eligible for pickers, or nil when the relay has not supplied a roster.
+    public let pickerPubkeys: Set<String>?
 
     public init(
         entities: [String: DirectoryEntity] = [:],
-        memberPubkeysByChannel: [String: Set<String>] = [:]
+        memberPubkeysByChannel: [String: Set<String>] = [:],
+        pickerPubkeys: Set<String>? = nil
     ) {
         self.entities = entities
         self.memberPubkeysByChannel = memberPubkeysByChannel
+        self.pickerPubkeys = pickerPubkeys
     }
 
     /// The empty directory: what a surface sees before the first snapshot lands.
@@ -129,6 +133,25 @@ extension BuzzEventStore {
         // Lowercased on the way in, because that is the key every table here is
         // compared on and the spelling ``DirectorySnapshot/entity(_:)`` looks up.
         let identity = selfPubkey?.lowercased()
+        // Only trust a membership list signed by the same relay that supplied channel
+        // metadata. Kind 13534 is relay-only on Buzz; arbitrary profiles cannot mint it.
+        let membershipTags = try String.fetchAll(db, sql: """
+            SELECT e.tags FROM event e
+            WHERE e.kind = 13534 AND EXISTS (
+                SELECT 1 FROM channel c JOIN event metadata ON metadata.id = c.source_event_id
+                WHERE metadata.pubkey = e.pubkey
+            )
+            ORDER BY e.created_at DESC, e.id DESC
+            """)
+        let membership: Set<String>? = membershipTags.lazy.compactMap { raw in
+            guard let data = raw.data(using: .utf8),
+                  let tags = try? JSONDecoder().decode([[String]].self, from: data) else { return nil }
+            let members: Set<String> = Set(tags.compactMap { tag in
+                guard tag.count > 1, tag[0] == "member" else { return nil }
+                return tag[1].lowercased()
+            })
+            return members.isEmpty ? nil : members
+        }.first
         var rosters: [String: Set<String>] = [:]
         var botRoles: Set<String> = []
         let memberRows = try Row.fetchAll(
@@ -153,7 +176,16 @@ extension BuzzEventStore {
             agentNames[(row["pubkey"] as String).lowercased()] = nonempty(row["display_name"])
         }
 
-        let profiles = try profileRows(db, identity: identity)
+        var profiles = try profileRows(db, identity: identity)
+        if let membership, !membership.isEmpty {
+            let keys = Array(membership)
+            let placeholders = Array(repeating: "?", count: keys.count).joined(separator: ",")
+            let rows = try Row.fetchAll(db, sql: """
+                SELECT pubkey, display_name, picture, nip05, oa_owner_pubkey
+                FROM profile WHERE pubkey IN (\(placeholders))
+                """, arguments: StatementArguments(keys))
+            for row in rows { profiles[(row["pubkey"] as String).lowercased()] = row }
+        }
 
         // The pubkeys whose kind-0 carries a NIP-OA owner attestation this device verified
         // at projection time (``BuzzProjector.projectProfile``). This — not the kind-10100
@@ -170,6 +202,7 @@ extension BuzzEventStore {
         var scope = Set(rosters.values.joined())
             .union(agentNames.keys)
             .union(attestedAgents)
+            .union(membership ?? [])
         // Present even with no profile behind them, exactly as a roster member with no
         // kind-0 is: an entity with nothing in it renders as the monogram either way, and
         // one rule for "in scope" is easier to keep true than two.
@@ -185,7 +218,26 @@ extension BuzzEventStore {
                 isAgent: botRoles.contains(pubkey) || attestedAgents.contains(pubkey)
             )
         }
-        return DirectorySnapshot(entities: entities, memberPubkeysByChannel: rosters)
+        // Delegated agents need not be direct relay members. Keep them eligible when
+        // an active channel roster names them and their verified owner is a member.
+        var pickerPubkeys = membership
+        if var eligible = pickerPubkeys {
+            let activeRows = try Row.fetchAll(db, sql: """
+                SELECT cm.pubkey FROM channel_member cm
+                JOIN channel_access ca ON ca.channel_id = cm.channel_id
+                JOIN profile p ON p.pubkey = cm.pubkey
+                WHERE ca.identity_pubkey = ? AND ca.state IN ('active', 'hidden')
+                  AND p.oa_owner_pubkey IS NOT NULL
+                """, arguments: [identity])
+            for row in activeRows {
+                let key = (row["pubkey"] as String).lowercased()
+                if let owner = profiles[key]?["oa_owner_pubkey"] as String?, eligible.contains(owner.lowercased()) {
+                    eligible.insert(key)
+                }
+            }
+            pickerPubkeys = eligible
+        }
+        return DirectorySnapshot(entities: entities, memberPubkeysByChannel: rosters, pickerPubkeys: pickerPubkeys)
     }
 
     /// The kind-0 rows worth having, keyed by lowercased pubkey.
