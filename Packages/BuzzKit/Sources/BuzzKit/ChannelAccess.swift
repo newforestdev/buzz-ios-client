@@ -4,9 +4,8 @@ import NostrCore
 
 /// Relay-authoritative visibility for one identity and channel.
 ///
-/// Cached metadata and messages deliberately outlive this value. They make an
-/// already-open conversation useful offline, but they never make it visible in
-/// the sidebar or writable.
+/// The access verdict controls sidebar visibility and whether a channel is writable.
+/// An authoritative directory can also discard cached history for inaccessible channels.
 public enum ChannelAccessState: String, Codable, Sendable, Hashable, CaseIterable {
     case active
     /// A direct message this identity has hidden from their own sidebar (NIP-DV).
@@ -192,6 +191,13 @@ public extension BuzzEventStore {
         let receivedAt = Int64(clock().timeIntervalSince1970)
         let projector = projector
         let states = snapshot.states
+        // An empty membership answer is not strong enough to erase local history. Require
+        // at least one currently joined channel from this same verified directory response.
+        let hasCurrentMembership = writable.contains { event in
+            guard event.kind == .groupMembers, let channel = event.addressableIdentifier,
+                  states[channel] == .active || states[channel] == .hidden else { return false }
+            return event.tags.contains { $0.count > 1 && $0[0] == "p" && $0[1].lowercased() == identity.lowercased() }
+        }
         return try await writer.write { db in
             if let generation {
                 let current = try Int64.fetchOne(
@@ -200,6 +206,16 @@ public extension BuzzEventStore {
                     arguments: [identity]
                 )
                 guard current == generation else { return false }
+            }
+            // An unexpectedly empty directory cannot disprove existing membership.
+            // Keep the previous verdict as well as the cached data so a later retry
+            // still asks the relay about those channels.
+            if writable.isEmpty && !states.values.contains(where: { $0 == .active || $0 == .hidden }) {
+                let previousCount = try Int.fetchOne(db, sql: """
+                    SELECT COUNT(*) FROM channel_access
+                    WHERE identity_pubkey = ? AND state IN ('active', 'hidden')
+                    """, arguments: [identity]) ?? 0
+                if previousCount > 0 { return false }
             }
             _ = try Self.writeAdmitted(
                 writable,
@@ -232,8 +248,53 @@ public extension BuzzEventStore {
                     ]
                 )
             }
+            if hasCurrentMembership {
+                try Self.purgeInaccessibleChannelCache(db, identity: identity)
+            }
             return true
         }
+    }
+
+    /// Remove relay-derived data only; unsent drafts and outbox entries are local work.
+    /// Access verdicts remain as tombstones so stale cached events cannot make a channel
+    /// visible again. A different identity's active access protects its shared cache.
+    private static func purgeInaccessibleChannelCache(_ db: Database, identity: String) throws {
+        try db.execute(sql: "CREATE TEMP TABLE IF NOT EXISTS purge_channel_ids (id TEXT PRIMARY KEY)")
+        try db.execute(sql: "CREATE TEMP TABLE IF NOT EXISTS purge_event_ids (id TEXT PRIMARY KEY)")
+        try db.execute(sql: "DELETE FROM purge_channel_ids; DELETE FROM purge_event_ids")
+        try db.execute(sql: """
+            INSERT INTO purge_channel_ids
+            SELECT channel_id FROM channel_access ca
+            WHERE ca.identity_pubkey = ? AND ca.state IN ('unavailable', 'notMember', 'deleted')
+              AND NOT EXISTS (
+                  SELECT 1 FROM channel_access other
+                  WHERE other.channel_id = ca.channel_id AND other.identity_pubkey != ca.identity_pubkey
+                    AND other.state IN ('active', 'hidden')
+              )
+            """, arguments: [identity])
+        try db.execute(sql: """
+            INSERT OR IGNORE INTO purge_event_ids
+            SELECT id FROM event WHERE h IN (SELECT id FROM purge_channel_ids)
+            UNION SELECT e.id FROM event e JOIN event_tag t ON t.event_id = e.id
+              WHERE e.kind IN (39000, 39001, 39002) AND t.name = 'd'
+                AND t.value IN (SELECT id FROM purge_channel_ids)
+            """)
+        for table in ["thread_fetch", "thread_prefetch", "thread_summary"] {
+            try db.execute(sql: "DELETE FROM \(table) WHERE root_id IN (SELECT id FROM purge_event_ids)")
+        }
+        for table in ["reaction", "deletion", "edit"] {
+            try db.execute(sql: "DELETE FROM \(table) WHERE event_id IN (SELECT id FROM purge_event_ids) OR target_id IN (SELECT id FROM purge_event_ids)")
+        }
+        try db.execute(sql: "DELETE FROM rich_content WHERE event_id IN (SELECT id FROM purge_event_ids) OR target_id IN (SELECT id FROM purge_event_ids)")
+        try db.execute(sql: "DELETE FROM event_owner WHERE event_id IN (SELECT id FROM purge_event_ids)")
+        try db.execute(sql: "DELETE FROM thread WHERE event_id IN (SELECT id FROM purge_event_ids) OR channel_id IN (SELECT id FROM purge_channel_ids)")
+        for table in ["channel_member", "channel_admin", "channel_sync"] {
+            try db.execute(sql: "DELETE FROM \(table) WHERE channel_id IN (SELECT id FROM purge_channel_ids)")
+        }
+        try db.execute(sql: "DELETE FROM huddle WHERE channel_id IN (SELECT id FROM purge_channel_ids)")
+        try db.execute(sql: "DELETE FROM channel WHERE id IN (SELECT id FROM purge_channel_ids)")
+        try db.execute(sql: "DELETE FROM event WHERE id IN (SELECT id FROM purge_event_ids)")
+        try db.execute(sql: "DELETE FROM purge_event_ids; DELETE FROM purge_channel_ids")
     }
 
     func markChannelAccess(

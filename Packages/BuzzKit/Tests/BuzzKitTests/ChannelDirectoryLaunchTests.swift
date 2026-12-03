@@ -100,7 +100,7 @@ struct ChannelDirectoryLaunchTests {
         #expect(try reopened.channelList(selfPubkey: selfPubkey).isEmpty)
     }
 
-    @Test("cold launch waits for directory reconciliation before its first visible list")
+    @Test("cold launch preserves cached access when the directory returns no events")
     func coldLaunchWaitsForDirectory() async throws {
         let socket = ScriptedRelay()
         let directory = ControlledChannelDirectory()
@@ -138,7 +138,7 @@ struct ChannelDirectoryLaunchTests {
         try await start.value
 
         #expect(await completion.isFinished)
-        #expect(try harness.store.channelList(selfPubkey: harness.selfPubkey).isEmpty)
+        #expect(try harness.store.channelList(selfPubkey: harness.selfPubkey).map(\.id) == ["room"])
         await harness.engine.stop()
     }
 

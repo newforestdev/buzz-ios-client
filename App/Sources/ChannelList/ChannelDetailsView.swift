@@ -271,12 +271,30 @@ private extension ChannelDetailsView {
                 presence: presence,
                 onAddPeople: channel.isPrivate && model.permissions.canArchive && engine != nil
                     ? { isAddingMembers = true }
-                    : nil
+                    : nil,
+                canRemovePerson: { pubkey in
+                    engine != nil && model.permissions.canArchive && !isMutating
+                        && pubkey.lowercased() != selfPubkey?.lowercased()
+                },
+                onRemovePerson: { pubkey in removeMember(pubkey) }
             )
             .navigationTitle("Members")
             .navigationBarTitleDisplayMode(.inline)
         } label: {
             LabeledContent("Members", value: "\(model.members.count)")
+        }
+    }
+
+    func removeMember(_ pubkey: String) {
+        guard let engine, !isMutating else { return }
+        isMutating = true
+        Task {
+            defer { isMutating = false }
+            do {
+                try await engine.removeChannelMember(channelID: channel.id, pubkey: pubkey)
+            } catch {
+                operationError = "Couldn’t remove \(names.name(for: pubkey)). Please try again."
+            }
         }
     }
 

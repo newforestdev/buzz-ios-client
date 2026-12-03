@@ -64,7 +64,7 @@ struct EntityNames: Equatable, Sendable {
     /// belongs to the surface — ``DirectMessagePicker`` puts people before agents and named
     /// before merely identified, which is a rule about that list rather than about identity.
     var identities: [String] {
-        Array(snapshot.entities.keys)
+        Array(snapshot.pickerPubkeys ?? Set(snapshot.entities.keys))
     }
 
     /// The name to render for `pubkey` — never empty, never a full key.

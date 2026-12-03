@@ -94,6 +94,7 @@ extension BuzzEventStore {
         JOIN event root2 ON root2.id = r.root_id
         LEFT JOIN event_owner reo ON reo.event_id = root2.id
         WHERE root2.kind = :kind
+          AND \(RelayScheduleMessages.visible(author: "root2.pubkey", kind: "root2.kind"))
           AND root2.h IS NOT NULL
           AND NOT \(deletionApplies(target: "root2.id", author: "root2.pubkey", owner: "reo.owner_pubkey"))
           AND \(threadParticipationPredicate(rootID: "r.root_id", rootAuthor: "root2.pubkey"))

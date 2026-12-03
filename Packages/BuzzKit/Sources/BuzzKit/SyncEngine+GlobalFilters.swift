@@ -63,6 +63,11 @@ extension SyncEngine {
         Filter(kinds: [.agentProfile], limit: 100)
     }
 
+    /// Relay-authored community roster: replay the latest and receive later changes.
+    func communityMembersFilter() -> Filter {
+        Filter(kinds: [.membershipList], limit: 1)
+    }
+
     /// The membership filter: relay-signed add/remove notifications scoped to the
     /// authenticated identity, as the relay requires for these p-gated kinds.
     func membershipFilter(selfPubkeyHex: String) -> Filter {

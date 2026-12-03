@@ -222,6 +222,7 @@ extension BuzzEventStore {
             FROM event e
             LEFT JOIN event_owner eo ON eo.event_id = e.id
             WHERE e.h = c.id AND e.kind = :kind
+              AND \(RelayScheduleMessages.visible(author: "e.pubkey", kind: "e.kind"))
               AND NOT \(deletionApplies(target: "e.id", author: "e.pubkey", owner: "eo.owner_pubkey"))
             ORDER BY e.created_at DESC, e.id DESC
             LIMIT 1
@@ -306,6 +307,7 @@ extension BuzzEventStore {
                   FROM event ue
                   LEFT JOIN event_owner ueo ON ueo.event_id = ue.id
                  WHERE ue.h = c.id AND ue.kind = :kind
+                   AND \(RelayScheduleMessages.visible(author: "ue.pubkey", kind: "ue.kind"))
                    AND (:selfPubkey IS NULL OR ue.pubkey <> :selfPubkey)
                    AND ue.created_at > \(channelFrontier)
                    AND NOT EXISTS (SELECT 1 FROM thread t WHERE t.event_id = ue.id)
@@ -340,6 +342,7 @@ extension BuzzEventStore {
                                    AND mt.value = :selfPubkey COLLATE NOCASE
                   LEFT JOIN event_owner meo ON meo.event_id = me.id
                  WHERE me.h = c.id AND me.kind = :kind
+                   AND \(RelayScheduleMessages.visible(author: "me.pubkey", kind: "me.kind"))
                    AND me.pubkey <> :selfPubkey
                    AND me.created_at > \(channelFrontier)
                    AND NOT EXISTS (SELECT 1 FROM thread t WHERE t.event_id = me.id)

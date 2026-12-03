@@ -227,6 +227,8 @@ extension BuzzEventStore {
     LEFT JOIN frontier f ON f.channel_id = root.h
     LEFT JOIN event_owner teo ON teo.event_id = t.event_id
     WHERE NOT \(deletionApplies(target: "t.event_id", author: "t.pubkey", owner: "teo.owner_pubkey"))
+      AND t.pubkey != '\(RelayScheduleMessages.author)'
+      AND \(RelayScheduleMessages.visible(author: "root.pubkey", kind: "root.kind"))
     """
 
     /// Surviving replies, joined to the frontier of the channel their root lives in.
@@ -495,6 +497,7 @@ extension BuzzEventStore {
                        OR (r2.created_at = newest.created_at AND r2.event_id > newest.event_id))
              )
         WHERE root.kind = :kind
+          AND \(RelayScheduleMessages.visible(author: "root.pubkey", kind: "root.kind"))
           AND root.h IS NOT NULL
           -- A thread whose opener was deleted is not one anybody can usefully be sent to.
           AND NOT \(deletionApplies(target: "root.id", author: "root.pubkey", owner: "reo.owner_pubkey"))
